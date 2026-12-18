@@ -580,6 +580,11 @@ exit $p.ExitCode
 
 - [x] 匯出後依批次 Excel 基準清理新增視窗／程序；限制與驗證紀錄見 [TODO.md](TODO.md)。
 
+## 貢獻者
+
+- [jiajiamomomo](https://github.com/jiajiamomomo)
+- ChatGPT Codex（OpenAI）：協助程式開發、測試與文件維護。
+
 ## 文件
 
 - [熱門排行匯出規格](pop_rank_export_spec.md)
