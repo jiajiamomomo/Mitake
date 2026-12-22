@@ -27,15 +27,19 @@
 
 ## 測試
 
+先逐檔檢查 AHK 載入錯誤及警告，再執行無頭測試。測試分工、案例註冊、失敗排查和實機工具操作見 [測試與維護](tests/README.md)。
+
 ```powershell
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+& .\tests\check_scripts.ps1
+if ($LASTEXITCODE -ne 0) { throw 'AHK 載入檢查失敗' }
 $p = Start-Process -FilePath "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe" `
-  -ArgumentList '/ErrorStdOut', 'tests\run_tests.ahk' `
+  -ArgumentList '/ErrorStdOut=UTF-8', 'tests\run_tests.ahk' `
   -NoNewWindow -PassThru -Wait
-exit $p.ExitCode
+if ($p.ExitCode -ne 0) { throw "測試失敗，退出碼 $($p.ExitCode)" }
 ```
 
-`tests/run_tests.ahk` 僅執行無頭單元測試，不會點擊真實桌面。需要實機驗證時，另行執行：
+`tests/run_tests.ahk` 使用暫存設定副本和測試日誌，不點擊桌面或關閉 Excel。摘要和失敗明細寫入 `logs/test_result.log`。實機工具需另外執行。
 
 - `tests/test_pop_rank_export.ahk`
 - `tests/test_after_rank_export.ahk`

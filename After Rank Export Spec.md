@@ -132,9 +132,9 @@ AfterRankExportHotkey =
    - 驗證 `GetAfterRankTotalItemsR(1..5)` 各分類數量（10, 10, 4, 8, 4）。
    - 驗證 `GetAfterRankDstRoot()` 目的目錄。
    - 驗證 `AfterRankAssets()` 圖資清單與多解析度存在性檢查。
-   - 驗證 `FindNewCsv`、`WaitNewCsv` 與 `CopyToDateDir` 之純邏輯隔離測試。
+   - 使用替代函式驗證分類失敗時跳過子項目及中止統計。[tests/test_csv.ahk](tests/test_csv.ahk) 另以暫存目錄驗證 CSV 偵測、復原和複製。
 2. **手動實機驗證工具 (`tests/test_after_rank_export.ahk`)**：
-   - 支援安全緊急中止熱鍵：`$Esc`。
+   - 使用 `$Esc` 中止。全批等待 OUT 還原及清理完成後退出，指定分類或單項時立即退出。
    - 參數彈性：
      - `0` 或 `all`：執行全項目批次匯出。
      - `L R` / `L,R` / `L-R`：執行特定分類下的指定子項目（例如 `1,3` 執行分類 1 之子項目 3）。

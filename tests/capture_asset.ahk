@@ -6,7 +6,7 @@
 ; =============================================================================
 ; 資產截圖工具：以 1:1 實體像素擷取「非 Hover 狀態」的按鈕圖檔
 ; 用法：
-;   AutoHotkey64.exe tests\capture_asset.ahk [檔名] [寬] [高]
+;   tests\capture_asset.ahk [檔名] [寬] [高]
 ;   預設：資料匯出.png 24x24
 ; 操作：將滑鼠指向目標按鈕中心 → 按 F8
 ;       工具會先把滑鼠移開 (清除 Hover)，等待 400ms 後擷取以原游標為中心的區域，
@@ -43,46 +43,44 @@ ShowTip() {
 F8:: {
     MouseGetPos(&mx, &my)
     x := mx - capW // 2, y := my - capH // 2
-    SetTimer(ShowTip, 0)
-    ToolTip()
-    MouseMove(5, A_ScreenHeight // 2, 0)   ; 移開滑鼠清除 Hover
-    Sleep(400)
-
-    res := GetRes(0)
-    dir := GetRootDir() "\assets\" res.str
-    if !DirExist(dir)
-        DirCreate(dir)
-    out := dir "\" name
-    if FileExist(out)
-        FileCopy(out, RegExReplace(out, "\.png$", ".bak.png"), true)
-
-    ps := Format("
-    (
-Add-Type -AssemblyName System.Drawing
-Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'
-[W.U]::SetProcessDPIAware() | Out-Null
-$b = New-Object System.Drawing.Bitmap {3}, {4}
-$g = [System.Drawing.Graphics]::FromImage($b)
-$g.CopyFromScreen({1}, {2}, 0, 0, $b.Size)
-$b.Save('{5}', [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $b.Dispose()
-    )", "", x, y, capW, capH, out)
-    tmp := A_Temp "\capture_asset_" DllCall("GetCurrentProcessId") "_" A_TickCount ".ps1"
-    try FileDelete(tmp)
-    FileAppend(ps, tmp, "UTF-8")
-    exitCode := RunWait(Format('powershell -NoProfile -ExecutionPolicy Bypass -File "{1}"', tmp), , "Hide")
-    try FileDelete(tmp)
-    if (exitCode != 0 || !FileExist(out)) {
-        LogMsg(Format("資產截圖失敗：PowerShell ExitCode={1}", exitCode), "ERROR")
-        MsgBox("資產截圖失敗，請查看 logs\app.log。", "資產截圖", "Icon!")
-        SetTimer(ShowTip, 50)
+    res := GetRes()
+    if !ValidatePriRes() || x < res.left || y < res.top || x + capW > res.right || y + capH > res.bottom {
+        LogMsg("擷取區域必須完全位於支援的主顯示器內。", "WARN")
         return
     }
 
-    MouseMove(mx, my, 0)
-    LogMsg(Format("資產截圖：已擷取 {1} (螢幕 {2},{3} {4}x{5})", out, x, y, capW, capH), "INFO")
-    MsgBox(Format("已儲存：{1}`n區域：({2}, {3}) {4}x{5}", out, x, y, capW, capH), "資產截圖", "Iconi")
-    SetTimer(ShowTip, 50)
+    dir := GetRootDir() "\assets\" res.str
+    out := dir "\" name
+    tmp := dir "\capture-" DllCall("GetCurrentProcessId") "-" A_TickCount ".tmp"
+    SetTimer(ShowTip, 0)
+    ToolTip()
+    try {
+        MouseMove(5, res.height // 2, 0)
+        Sleep(400) ; 避免留下 Hover 底色。
+        DirCreate(dir)
+        ; 先產生新的 PNG。PowerShell 失敗時不應因舊圖仍存在而誤報成功。
+        helper := A_ScriptDir "\helpers\capture_asset.ps1"
+        cmd := Format('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}" {2} {3} {4} {5} "{6}"'
+            , helper, x, y, capW, capH, tmp)
+        exitCode := RunWait(cmd, , "Hide")
+        if (exitCode != 0 || !FileExist(tmp) || !FileGetSize(tmp))
+            throw Error("截圖程序失敗，退出碼 " exitCode)
+        if FileExist(out)
+            FileCopy(out, RegExReplace(out, "\.png$", ".bak.png"), true)
+        FileMove(tmp, out, true)
+        msg := Format("已儲存 {1} (螢幕 {2},{3} {4}x{5})", out, x, y, capW, capH)
+        ok := true
+    } catch as err {
+        msg := "截圖失敗，" err.Message
+        ok := false
+    } finally {
+        if FileExist(tmp)
+            try FileDelete(tmp)
+        MouseMove(mx, my, 0)
+        SetTimer(ShowTip, 50)
+    }
+    LogMsg(msg, ok ? "INFO" : "ERROR")
+    MsgBox(msg, "資產截圖", ok ? "Iconi" : "Icon!")
 }
 
 Esc:: ExitApp()

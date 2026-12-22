@@ -38,6 +38,7 @@
 | `GetConfig` | `GetCfg` | 讀取 INI 設定檔內容 |
 | `LogMessage` | `LogMsg` | 寫入執行日誌 |
 | `GetProjectRootDir` | `GetRootDir` | 取得專案根目錄 |
+| `ApplicationPaths` | `AppPaths` | 設定檔和日誌位置，無頭測試使用暫存目錄 |
 | `GetDisplayResolution` | `GetRes` | 取得指定/主顯示器解析度資訊 |
 | `GetAllDisplaysResolution` | `GetAllRes` | 取得所有顯示器解析度列表 |
 | `IsSupportedDisplayResolution` | `IsSupportedRes` | 檢查解析度是否受支援 |
@@ -100,6 +101,7 @@
 | `ExportPopularRankingItem` | `ExportPopRankItem` | 匯出單一項目 (含重試) |
 | `ExportPopularRankingAll` | `ExportPopRankAll` | 批次匯出全部項目 |
 | `RunExportPopularRankingAll` | `RunExportPopRankAll` | 執行熱門排行前置檢查與項目迴圈 |
+| `RunPopularRankingItems` | `RunPopRankItems` | 逐項執行熱門排行並更新結果 |
 | `AfterMarketRankingAssets` | `AfterRankAssets` | 盤後排行匯出所需圖檔清單 |
 | `GetAfterMarketRankingTotalItemsL` | `GetAfterRankTotalItemsL` | 讀取 `[AfterMarketRanking] TotalItemsL` (預設 5) |
 | `GetAfterMarketRankingTotalItemsR` | `GetAfterRankTotalItemsR` | 讀取 `[AfterMarketRanking] TotalItemsR{itemNoL}` (依規格預設) |
@@ -111,13 +113,14 @@
 | `ExportAfterMarketRankingItemR` | `ExportAfterRankItemR` | 匯出右側子項目 (含重試) |
 | `ExportAfterMarketRankingAll` | `ExportAfterRankAll` | 批次匯出全部盤後排行項目 |
 | `RunExportAfterMarketRankingAll` | `RunExportAfterRankAll` | 執行盤後排行前置檢查與分類迴圈 |
+| `RunAfterMarketRankingItems` | `RunAfterRankItems` | 逐類執行盤後排行，跳過選取失敗的分類並更新結果 |
 | `GetExcelProcessIds` | `GetExcelProcessIds` | 取得系統中所有 EXCEL.EXE 程序 PID (Toolhelp32Snapshot) |
 | `CaptureExcelBaseline` | `CaptureExcelBaseline` | 記錄批次開始前的 Excel PID 與視窗 HWND 基準 |
 | `FilterNewExportExcelWindows` | `FilterNewExportExcelWindows` | 純邏輯過濾：從視窗清單中排除基準受保護項目 |
 | `FindNewExportExcelWindows` | `FindNewExportExcelWindows` | 列出相較基準新增的 Excel 視窗並排除受保護 PID/HWND |
 | `FilterNewExportExcelProcesses` | `FilterNewExportExcelProcesses` | 純邏輯過濾：從程序清單中排除基準受保護 PID |
 | `FindNewExportExcelProcesses` | `FindNewExportExcelProcesses` | 列出相較基準新增的 EXCEL.EXE 程序 PID |
-| `CloseNewExportExcels` | `CloseNewExportExcels` | 關閉相較基準新增的 Excel 視窗與程序 (含逾時安全回收) |
+| `CloseNewExportExcels` | `CloseNewExportExcels` | 正常關閉新增 Excel 視窗，可限定 PID，逾時保留程序 |
 
 ### `Mitake.ahk` (Handlers & Helpers)
 | 原名稱 | 新縮短名稱 | 說明 |

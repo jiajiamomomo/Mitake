@@ -403,14 +403,17 @@ CaptureExcelBaseline() {
  * 純邏輯過濾：從視窗清單中排除 baseline 受保護的 HWND 與 PID
  * @param {Array} rawWindows [{hwnd, pid, title}, ...]
  * @param {Object} baseline 基準物件
+ * @param {Integer} onlyPid 選填，指定時僅接受該正整數 PID，仍須排除受保護視窗
  * @returns {Array} 相較基準新增的視窗清單
  */
-FilterNewExportExcelWindows(rawWindows, baseline) {
+FilterNewExportExcelWindows(rawWindows, baseline, onlyPid := unset) {
     newWins := []
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return newWins
 
     for item in rawWindows {
+        if IsSet(onlyPid) && (!IsInteger(onlyPid) || onlyPid <= 0 || !item.HasProp("pid") || item.pid != onlyPid)
+            continue
         if baseline.hwnds.Has(item.hwnd)
             continue
         if (item.HasProp("pid") && item.pid && baseline.pids.Has(item.pid))
@@ -423,9 +426,10 @@ FilterNewExportExcelWindows(rawWindows, baseline) {
 /**
  * 列出相較基準新增的 Excel 視窗，並排除受保護 PID 與 HWND
  * @param {Object} baseline 基準物件
+ * @param {Integer} onlyPid 選填，限制為指定的新程序
  * @returns {Array} [{hwnd, pid, title}, ...]
  */
-FindNewExportExcelWindows(baseline) {
+FindNewExportExcelWindows(baseline, onlyPid := unset) {
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return []
 
@@ -440,7 +444,7 @@ FindNewExportExcelWindows(baseline) {
             rawWins.Push({ hwnd: hwnd, pid: pid, title: title })
         }
     }
-    return FilterNewExportExcelWindows(rawWins, baseline)
+    return FilterNewExportExcelWindows(rawWins, baseline, onlyPid?)
 }
 
 /**
@@ -524,21 +528,24 @@ DismissNewExcelSafeModePrompts() {
  * 清理失敗不中斷流程，詳細記錄日誌。
  * @param {Object} baseline 基準物件
  * @param {Integer} timeoutMs 正常關閉確認逾時毫秒 (預設 3000ms)
+ * @param {Integer} onlyPid 選填，讓實機驗證只關閉自己啟動的 Excel
  * @returns {Object} { closedWins: Integer, closedPids: Integer, failed: Array }
  */
-CloseNewExportExcels(baseline, timeoutMs := 3000) {
+CloseNewExportExcels(baseline, timeoutMs := 3000, onlyPid := unset) {
     result := { closedWins: 0, closedPids: 0, failed: [] }
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return result
 
     try {
-        newWins := FindNewExportExcelWindows(baseline)
+        newWins := FindNewExportExcelWindows(baseline, onlyPid?)
         if (newWins.Length == 0)
             return result
 
         ; 1. 對所有新增視窗發送 WinClose 正常關閉
         for item in newWins {
             if !WinExist(item.hwnd)
+                continue
+            if IsSet(onlyPid) && WinGetPID(item.hwnd) != onlyPid
                 continue
             if DismissExcelSafeModePrompt(item)
                 continue
@@ -807,21 +814,7 @@ RunExportPopRankAll(showMsgBox := true) {
     dateStr := FormatTime(A_Now, "yyyyMMdd")
     LogMsg(Format("熱門排行匯出開始：共 {1} 項，目的資料夾 {2}\{3}", total, GetPopRankDstRoot(), dateStr), "INFO")
 
-    Loop total {
-        if IsExportCancelled() {
-            result.aborted := true
-            break
-        }
-        ok := ExportPopRankItem(A_Index, dateStr)
-        if IsExportCancelled() {
-            result.aborted := true
-            break
-        }
-        if ok
-            result.ok.Push(A_Index)
-        else
-            result.failed.Push(A_Index)
-    }
+    RunPopRankItems(result, dateStr, ExportPopRankItem)
 
     failedStr := ""
     for n in result.failed
@@ -832,6 +825,25 @@ RunExportPopRankAll(showMsgBox := true) {
     if showMsgBox
         MsgBox(summary, "熱門排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
     return result
+}
+
+; 以傳入的單項函式執行批次，讓相同的取消檢查與統計規則可獨立驗證。
+RunPopRankItems(result, dateStr, exportItem) {
+    Loop result.total {
+        if IsExportCancelled() {
+            result.aborted := true
+            break
+        }
+        ok := exportItem(A_Index, dateStr)
+        if IsExportCancelled() {
+            result.aborted := true
+            break
+        }
+        if ok
+            result.ok.Push(A_Index)
+        else
+            result.failed.Push(A_Index)
+    }
 }
 
 ; =============================================================================
@@ -1072,13 +1084,12 @@ TryExportAfterRankItemR(itemNoR, itemNoL := 0, dateStr := "") {
  * @returns {Boolean} 是否成功
  */
 ExportAfterRankItemR(itemNoR, itemNoL := 0, dateStr := "") {
-    tag := (itemNoL > 0) ? Format("L#{1}-R#{2}", itemNoL, itemNoR) : Format("R#{1}", itemNoR)
     if (!IsInteger(itemNoL) || itemNoL < 0 || itemNoL > GetAfterRankTotalItemsL()) {
         LogMsg(Format("盤後排行匯出：左側項目序號無效 ({1})", itemNoL), "ERROR")
         return false
     }
-    maxR := (IsInteger(itemNoL) && itemNoL >= 1 && itemNoL <= GetAfterRankTotalItemsL())
-        ? GetAfterRankTotalItemsR(itemNoL) : 10
+    tag := (itemNoL > 0) ? Format("L#{1}-R#{2}", itemNoL, itemNoR) : Format("R#{1}", itemNoR)
+    maxR := itemNoL > 0 ? GetAfterRankTotalItemsR(itemNoL) : 10
     if (!IsInteger(itemNoR) || itemNoR < 1 || itemNoR > maxR) {
         LogMsg(Format("盤後排行匯出：項目序號無效 ({1})", tag), "ERROR")
         return false
@@ -1158,6 +1169,21 @@ RunExportAfterRankAll(showMsgBox := true) {
     dateStr := FormatTime(A_Now, "yyyyMMdd")
     LogMsg(Format("盤後排行匯出開始：共 {1} 項，目的資料夾 {2}\{3}", totalItems, GetAfterRankDstRoot(), dateStr), "INFO")
 
+    RunAfterRankItems(result, totalL, dateStr, ExportAfterRankItemL, ExportAfterRankItemR)
+
+    failedStr := ""
+    for k in result.failed
+        failedStr .= (failedStr == "" ? "" : ", ") k
+    summary := Format("盤後排行匯出{1}：成功 {2} / {3} 項{4}", result.aborted ? "已中止" : "完成", result.ok.Length, result.total
+        , result.failed.Length ? "`n失敗項目：" failedStr : "")
+    LogMsg(StrReplace(summary, "`n", "；"), result.aborted || result.failed.Length ? "WARN" : "INFO")
+    if showMsgBox
+        MsgBox(summary, "盤後排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
+    return result
+}
+
+; 左側失敗時整類列入失敗，取消時則不計入尚未完成的項目。
+RunAfterRankItems(result, totalL, dateStr, selectLeft, exportRight) {
     Loop totalL {
         if IsExportCancelled() {
             result.aborted := true
@@ -1167,7 +1193,7 @@ RunExportAfterRankAll(showMsgBox := true) {
         totalR := GetAfterRankTotalItemsR(itemNoL)
         LogMsg(Format("盤後排行：開始處理左側分類 #{1} (共 {2} 個子項目)", itemNoL, totalR), "INFO")
 
-        leftOk := ExportAfterRankItemL(itemNoL)
+        leftOk := selectLeft(itemNoL)
         if IsExportCancelled() {
             result.aborted := true
             break
@@ -1187,7 +1213,7 @@ RunExportAfterRankAll(showMsgBox := true) {
             }
             itemNoR := A_Index
             tag := Format("L{1}-R{2}", itemNoL, itemNoR)
-            rightOk := ExportAfterRankItemR(itemNoR, itemNoL, dateStr)
+            rightOk := exportRight(itemNoR, itemNoL, dateStr)
             if IsExportCancelled() {
                 result.aborted := true
                 break
@@ -1198,14 +1224,4 @@ RunExportAfterRankAll(showMsgBox := true) {
                 result.failed.Push(tag)
         }
     }
-
-    failedStr := ""
-    for k in result.failed
-        failedStr .= (failedStr == "" ? "" : ", ") k
-    summary := Format("盤後排行匯出{1}：成功 {2} / {3} 項{4}", result.aborted ? "已中止" : "完成", result.ok.Length, result.total
-        , result.failed.Length ? "`n失敗項目：" failedStr : "")
-    LogMsg(StrReplace(summary, "`n", "；"), result.aborted || result.failed.Length ? "WARN" : "INFO")
-    if showMsgBox
-        MsgBox(summary, "盤後排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
-    return result
 }

@@ -85,6 +85,7 @@ Source Tree:
 | `GetConfig` | `GetCfg` | 讀取 INI 設定檔內容 |
 | `LogMessage` | `LogMsg` | 寫入執行日誌 |
 | `GetProjectRootDir` | `GetRootDir` | 取得專案根目錄 |
+| `ApplicationPaths` | `AppPaths` | 設定檔和日誌位置，無頭測試使用暫存目錄 |
 | `GetDisplayResolution` | `GetRes` | 取得指定/主顯示器解析度資訊 |
 | `GetAllDisplaysResolution` | `GetAllRes` | 取得所有顯示器解析度列表 |
 | `IsSupportedDisplayResolution` | `IsSupportedRes` | 檢查解析度是否受支援 |
@@ -147,6 +148,7 @@ Source Tree:
 | `ExportPopularRankingItem` | `ExportPopRankItem` | 匯出單一項目 (含重試) |
 | `ExportPopularRankingAll` | `ExportPopRankAll` | 批次匯出全部項目 |
 | `RunExportPopularRankingAll` | `RunExportPopRankAll` | 執行熱門排行前置檢查與項目迴圈 |
+| `RunPopularRankingItems` | `RunPopRankItems` | 逐項執行熱門排行並更新結果 |
 | `AfterMarketRankingAssets` | `AfterRankAssets` | 盤後排行匯出所需圖檔清單 |
 | `GetAfterMarketRankingTotalItemsL` | `GetAfterRankTotalItemsL` | 讀取 `[AfterMarketRanking] TotalItemsL` (預設 5) |
 | `GetAfterMarketRankingTotalItemsR` | `GetAfterRankTotalItemsR` | 讀取 `[AfterMarketRanking] TotalItemsR{itemNoL}` (依規格預設) |
@@ -158,13 +160,14 @@ Source Tree:
 | `ExportAfterMarketRankingItemR` | `ExportAfterRankItemR` | 匯出右側子項目 (含重試) |
 | `ExportAfterMarketRankingAll` | `ExportAfterRankAll` | 批次匯出全部盤後排行項目 |
 | `RunExportAfterMarketRankingAll` | `RunExportAfterRankAll` | 執行盤後排行前置檢查與分類迴圈 |
+| `RunAfterMarketRankingItems` | `RunAfterRankItems` | 逐類執行盤後排行，跳過選取失敗的分類並更新結果 |
 | `GetExcelProcessIds` | `GetExcelProcessIds` | 取得系統中所有 EXCEL.EXE 程序 PID (Toolhelp32Snapshot) |
 | `CaptureExcelBaseline` | `CaptureExcelBaseline` | 記錄批次開始前的 Excel PID 與視窗 HWND 基準 |
 | `FilterNewExportExcelWindows` | `FilterNewExportExcelWindows` | 純邏輯過濾：從視窗清單中排除基準受保護項目 |
 | `FindNewExportExcelWindows` | `FindNewExportExcelWindows` | 列出相較基準新增的 Excel 視窗並排除受保護 PID/HWND |
 | `FilterNewExportExcelProcesses` | `FilterNewExportExcelProcesses` | 純邏輯過濾：從程序清單中排除基準受保護 PID |
 | `FindNewExportExcelProcesses` | `FindNewExportExcelProcesses` | 列出相較基準新增的 EXCEL.EXE 程序 PID |
-| `CloseNewExportExcels` | `CloseNewExportExcels` | 關閉相較基準新增的 Excel 視窗與程序 (含逾時安全回收) |
+| `CloseNewExportExcels` | `CloseNewExportExcels` | 正常關閉新增 Excel 視窗，可限定 PID，逾時保留程序 |
 
 ### `Mitake.ahk` (Handlers & Helpers)
 | 原名稱 | 新縮短名稱 | 說明 |
@@ -319,9 +322,9 @@ AfterRankExportHotkey =
    - 驗證 `GetAfterRankTotalItemsR(1..5)` 各分類數量（10, 10, 4, 8, 4）。
    - 驗證 `GetAfterRankDstRoot()` 目的目錄。
    - 驗證 `AfterRankAssets()` 圖資清單與多解析度存在性檢查。
-   - 驗證 `FindNewCsv`、`WaitNewCsv` 與 `CopyToDateDir` 之純邏輯隔離測試。
+   - 使用替代函式驗證分類失敗時跳過子項目及中止統計。[tests/test_csv.ahk](tests/test_csv.ahk) 另以暫存目錄驗證 CSV 偵測、復原和複製。
 2. **手動實機驗證工具 (`tests/test_after_rank_export.ahk`)**：
-   - 支援安全緊急中止熱鍵：`$Esc`。
+   - 使用 `$Esc` 中止。全批等待 OUT 還原及清理完成後退出，指定分類或單項時立即退出。
    - 參數彈性：
      - `0` 或 `all`：執行全項目批次匯出。
      - `L R` / `L,R` / `L-R`：執行特定分類下的指定子項目（例如 `1,3` 執行分類 1 之子項目 3）。
@@ -493,8 +496,8 @@ hkDefs := [
     {cfg: "AfterRankExportHotkey",    def: "",    desc: "匯出盤後排行", hnd: (*) => ExportAfterRankAll()}
 ]
 
-for item in hkDefs {
-    RegisterHk(item.cfg, item.def, item.desc, item.hnd)
+for hkDef in hkDefs {
+    RegisterHk(hkDef.cfg, hkDef.def, hkDef.desc, hkDef.hnd)
 }
 
 mainRes := GetRes()
@@ -559,15 +562,19 @@ MenuShowResHnd(*) {
 
 ## 測試
 
+先逐檔檢查 AHK 載入錯誤及警告，再執行無頭測試。測試分工、案例註冊、失敗排查和實機工具操作見 [測試與維護](tests/README.md)。
+
 ```powershell
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+& .\tests\check_scripts.ps1
+if ($LASTEXITCODE -ne 0) { throw 'AHK 載入檢查失敗' }
 $p = Start-Process -FilePath "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe" `
-  -ArgumentList '/ErrorStdOut', 'tests\run_tests.ahk' `
+  -ArgumentList '/ErrorStdOut=UTF-8', 'tests\run_tests.ahk' `
   -NoNewWindow -PassThru -Wait
-exit $p.ExitCode
+if ($p.ExitCode -ne 0) { throw "測試失敗，退出碼 $($p.ExitCode)" }
 ```
 
-`tests/run_tests.ahk` 僅執行無頭單元測試，不會點擊真實桌面。需要實機驗證時，另行執行：
+`tests/run_tests.ahk` 使用暫存設定副本和測試日誌，不點擊桌面或關閉 Excel。摘要和失敗明細寫入 `logs/test_result.log`。實機工具需另外執行。
 
 - `tests/test_pop_rank_export.ahk`
 - `tests/test_after_rank_export.ahk`
@@ -1318,14 +1325,17 @@ CaptureExcelBaseline() {
  * 純邏輯過濾：從視窗清單中排除 baseline 受保護的 HWND 與 PID
  * @param {Array} rawWindows [{hwnd, pid, title}, ...]
  * @param {Object} baseline 基準物件
+ * @param {Integer} onlyPid 選填，指定時僅接受該正整數 PID，仍須排除受保護視窗
  * @returns {Array} 相較基準新增的視窗清單
  */
-FilterNewExportExcelWindows(rawWindows, baseline) {
+FilterNewExportExcelWindows(rawWindows, baseline, onlyPid := unset) {
     newWins := []
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return newWins
 
     for item in rawWindows {
+        if IsSet(onlyPid) && (!IsInteger(onlyPid) || onlyPid <= 0 || !item.HasProp("pid") || item.pid != onlyPid)
+            continue
         if baseline.hwnds.Has(item.hwnd)
             continue
         if (item.HasProp("pid") && item.pid && baseline.pids.Has(item.pid))
@@ -1338,9 +1348,10 @@ FilterNewExportExcelWindows(rawWindows, baseline) {
 /**
  * 列出相較基準新增的 Excel 視窗，並排除受保護 PID 與 HWND
  * @param {Object} baseline 基準物件
+ * @param {Integer} onlyPid 選填，限制為指定的新程序
  * @returns {Array} [{hwnd, pid, title}, ...]
  */
-FindNewExportExcelWindows(baseline) {
+FindNewExportExcelWindows(baseline, onlyPid := unset) {
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return []
 
@@ -1355,7 +1366,7 @@ FindNewExportExcelWindows(baseline) {
             rawWins.Push({ hwnd: hwnd, pid: pid, title: title })
         }
     }
-    return FilterNewExportExcelWindows(rawWins, baseline)
+    return FilterNewExportExcelWindows(rawWins, baseline, onlyPid?)
 }
 
 /**
@@ -1439,21 +1450,24 @@ DismissNewExcelSafeModePrompts() {
  * 清理失敗不中斷流程，詳細記錄日誌。
  * @param {Object} baseline 基準物件
  * @param {Integer} timeoutMs 正常關閉確認逾時毫秒 (預設 3000ms)
+ * @param {Integer} onlyPid 選填，讓實機驗證只關閉自己啟動的 Excel
  * @returns {Object} { closedWins: Integer, closedPids: Integer, failed: Array }
  */
-CloseNewExportExcels(baseline, timeoutMs := 3000) {
+CloseNewExportExcels(baseline, timeoutMs := 3000, onlyPid := unset) {
     result := { closedWins: 0, closedPids: 0, failed: [] }
     if !IsObject(baseline) || !baseline.HasProp("pids") || !baseline.HasProp("hwnds")
         return result
 
     try {
-        newWins := FindNewExportExcelWindows(baseline)
+        newWins := FindNewExportExcelWindows(baseline, onlyPid?)
         if (newWins.Length == 0)
             return result
 
         ; 1. 對所有新增視窗發送 WinClose 正常關閉
         for item in newWins {
             if !WinExist(item.hwnd)
+                continue
+            if IsSet(onlyPid) && WinGetPID(item.hwnd) != onlyPid
                 continue
             if DismissExcelSafeModePrompt(item)
                 continue
@@ -1722,21 +1736,7 @@ RunExportPopRankAll(showMsgBox := true) {
     dateStr := FormatTime(A_Now, "yyyyMMdd")
     LogMsg(Format("熱門排行匯出開始：共 {1} 項，目的資料夾 {2}\{3}", total, GetPopRankDstRoot(), dateStr), "INFO")
 
-    Loop total {
-        if IsExportCancelled() {
-            result.aborted := true
-            break
-        }
-        ok := ExportPopRankItem(A_Index, dateStr)
-        if IsExportCancelled() {
-            result.aborted := true
-            break
-        }
-        if ok
-            result.ok.Push(A_Index)
-        else
-            result.failed.Push(A_Index)
-    }
+    RunPopRankItems(result, dateStr, ExportPopRankItem)
 
     failedStr := ""
     for n in result.failed
@@ -1747,6 +1747,25 @@ RunExportPopRankAll(showMsgBox := true) {
     if showMsgBox
         MsgBox(summary, "熱門排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
     return result
+}
+
+; 以傳入的單項函式執行批次，讓相同的取消檢查與統計規則可獨立驗證。
+RunPopRankItems(result, dateStr, exportItem) {
+    Loop result.total {
+        if IsExportCancelled() {
+            result.aborted := true
+            break
+        }
+        ok := exportItem(A_Index, dateStr)
+        if IsExportCancelled() {
+            result.aborted := true
+            break
+        }
+        if ok
+            result.ok.Push(A_Index)
+        else
+            result.failed.Push(A_Index)
+    }
 }
 
 ; =============================================================================
@@ -1987,13 +2006,12 @@ TryExportAfterRankItemR(itemNoR, itemNoL := 0, dateStr := "") {
  * @returns {Boolean} 是否成功
  */
 ExportAfterRankItemR(itemNoR, itemNoL := 0, dateStr := "") {
-    tag := (itemNoL > 0) ? Format("L#{1}-R#{2}", itemNoL, itemNoR) : Format("R#{1}", itemNoR)
     if (!IsInteger(itemNoL) || itemNoL < 0 || itemNoL > GetAfterRankTotalItemsL()) {
         LogMsg(Format("盤後排行匯出：左側項目序號無效 ({1})", itemNoL), "ERROR")
         return false
     }
-    maxR := (IsInteger(itemNoL) && itemNoL >= 1 && itemNoL <= GetAfterRankTotalItemsL())
-        ? GetAfterRankTotalItemsR(itemNoL) : 10
+    tag := (itemNoL > 0) ? Format("L#{1}-R#{2}", itemNoL, itemNoR) : Format("R#{1}", itemNoR)
+    maxR := itemNoL > 0 ? GetAfterRankTotalItemsR(itemNoL) : 10
     if (!IsInteger(itemNoR) || itemNoR < 1 || itemNoR > maxR) {
         LogMsg(Format("盤後排行匯出：項目序號無效 ({1})", tag), "ERROR")
         return false
@@ -2073,6 +2091,21 @@ RunExportAfterRankAll(showMsgBox := true) {
     dateStr := FormatTime(A_Now, "yyyyMMdd")
     LogMsg(Format("盤後排行匯出開始：共 {1} 項，目的資料夾 {2}\{3}", totalItems, GetAfterRankDstRoot(), dateStr), "INFO")
 
+    RunAfterRankItems(result, totalL, dateStr, ExportAfterRankItemL, ExportAfterRankItemR)
+
+    failedStr := ""
+    for k in result.failed
+        failedStr .= (failedStr == "" ? "" : ", ") k
+    summary := Format("盤後排行匯出{1}：成功 {2} / {3} 項{4}", result.aborted ? "已中止" : "完成", result.ok.Length, result.total
+        , result.failed.Length ? "`n失敗項目：" failedStr : "")
+    LogMsg(StrReplace(summary, "`n", "；"), result.aborted || result.failed.Length ? "WARN" : "INFO")
+    if showMsgBox
+        MsgBox(summary, "盤後排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
+    return result
+}
+
+; 左側失敗時整類列入失敗，取消時則不計入尚未完成的項目。
+RunAfterRankItems(result, totalL, dateStr, selectLeft, exportRight) {
     Loop totalL {
         if IsExportCancelled() {
             result.aborted := true
@@ -2082,7 +2115,7 @@ RunExportAfterRankAll(showMsgBox := true) {
         totalR := GetAfterRankTotalItemsR(itemNoL)
         LogMsg(Format("盤後排行：開始處理左側分類 #{1} (共 {2} 個子項目)", itemNoL, totalR), "INFO")
 
-        leftOk := ExportAfterRankItemL(itemNoL)
+        leftOk := selectLeft(itemNoL)
         if IsExportCancelled() {
             result.aborted := true
             break
@@ -2102,7 +2135,7 @@ RunExportAfterRankAll(showMsgBox := true) {
             }
             itemNoR := A_Index
             tag := Format("L{1}-R{2}", itemNoL, itemNoR)
-            rightOk := ExportAfterRankItemR(itemNoR, itemNoL, dateStr)
+            rightOk := exportRight(itemNoR, itemNoL, dateStr)
             if IsExportCancelled() {
                 result.aborted := true
                 break
@@ -2113,16 +2146,6 @@ RunExportAfterRankAll(showMsgBox := true) {
                 result.failed.Push(tag)
         }
     }
-
-    failedStr := ""
-    for k in result.failed
-        failedStr .= (failedStr == "" ? "" : ", ") k
-    summary := Format("盤後排行匯出{1}：成功 {2} / {3} 項{4}", result.aborted ? "已中止" : "完成", result.ok.Length, result.total
-        , result.failed.Length ? "`n失敗項目：" failedStr : "")
-    LogMsg(StrReplace(summary, "`n", "；"), result.aborted || result.failed.Length ? "WARN" : "INFO")
-    if showMsgBox
-        MsgBox(summary, "盤後排行匯出", result.aborted || result.failed.Length ? "Icon!" : "Iconi")
-    return result
 }
 
 ```
@@ -2207,6 +2230,12 @@ GetRootDir() {
     return rootDir
 }
 
+; 集中會被改寫的檔案位置，讓無頭測試可將自動轉碼與日誌輪替隔離在暫存區。
+class AppPaths {
+    static IniFile := GetRootDir() "\config\settings.ini"
+    static LogDir := GetRootDir() "\logs"
+}
+
 /**
  * 取得設定檔內容
  * @param {String} section 區段名稱
@@ -2215,10 +2244,7 @@ GetRootDir() {
  * @returns {String} 設定值
  */
 GetCfg(section, key, defVal := "") {
-    static iniPath := ""
-    if (iniPath == "") {
-        iniPath := GetRootDir() "\config\settings.ini"
-    }
+    iniPath := AppPaths.IniFile
     if !FileExist(iniPath) {
         return defVal
     }
@@ -2278,12 +2304,8 @@ WriteRotatingLog(logFile, logLine, maxBytes := 1048576, archiveCount := 3) {
  * @param {String} level 日誌等級 (INFO, WARN, ERROR)
  */
 LogMsg(msg, level := "INFO") {
-    static logDir := ""
-    static logFile := ""
-    if (logDir == "") {
-        logDir := GetRootDir() "\logs"
-        logFile := logDir "\app.log"
-    }
+    logDir := AppPaths.LogDir
+    logFile := logDir "\app.log"
     
     if !DirExist(logDir) {
         DirCreate(logDir)
@@ -3212,7 +3234,7 @@ PopRankExportHotkey =
 3. **實機手動測試工具**：執行 [tests/test_pop_rank_export.ahk](tests/test_pop_rank_export.ahk)。
    - 不帶參數時由 `InputBox` 輸入序號（預設 1）。
    - 傳入 `1..TotalItems` 匯出單項；傳入 `0` 或 `all` 執行完整批次。
-   - 按 `Esc` 會以退出碼 2 立即結束測試腳本；熱鍵使用 `$` 鍵盤 hook，避免內部 `Send("{Esc}")` 誤觸。
+   - 手動工具使用 `$Esc` 避免內部送鍵誤觸。全批時要求安全中止，待 OUT 還原及清理完成後以退出碼 2 結束。單項時立即結束。
    - 單項模式直接呼叫 `ExportPopRankItem`，不執行批次的 OUT 暫存與 Excel 基準保護流程。
 
 ---
@@ -3220,7 +3242,7 @@ PopRankExportHotkey =
 ## 七、 測試與驗證體系
 
 1. **無頭自動化單元測試**：[tests/test_export.ahk](tests/test_export.ahk)
-   - 透過暫存目錄驗證 `FindNewCsv`、`WaitNewCsv`、`CopyToDateDir`、CSV 快照及暫存／復原。
+   - [tests/test_csv.ahk](tests/test_csv.ahk) 透過暫存目錄驗證 `FindNewCsv`、`WaitNewCsv`、`CopyToDateDir`、CSV 快照及暫存／復原。
    - 驗證 `GetPopRankTotalItems` 設定值、`HasResAssets` 與下拉導航計畫等邏輯。
    - 整合於 [tests/run_tests.ahk](tests/run_tests.ahk) 全域測試套件。
 2. **實機診斷與校正工具**：

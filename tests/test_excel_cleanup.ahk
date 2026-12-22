@@ -2,7 +2,7 @@
 #Include ..\lib\utils.ahk
 #Include ..\lib\window_control.ahk
 #Include ..\lib\export.ahk
-#Include helpers\assert.ahk
+; 僅供實機驗證。--headless 只關閉結果彈窗，仍會啟動 Excel，請勿併入無頭測試。
 
 /**
  * 尋找系統中的 Excel 執行檔完整路徑
@@ -24,133 +24,92 @@ FindInstalledExcel() {
     return ""
 }
 
-/**
- * 實機驗證 Excel 生命週期與清理保護機制
- * @param {Boolean} showDialog 是否彈出完成提示
- * @returns {Boolean} 測試是否成功
- */
-RunExcelCleanupLiveVerification(showDialog := true) {
-    Print(text) => FileAppend(text, "*", "UTF-8")
+; 用 Run 傳回的 PID 限制每次清理。看不到該 PID 或視窗時，絕不能改用全部差集。
+VerifyExcelCleanup(excelExe) {
+    base := CaptureExcelBaseline()
+    Run(Format('"{1}" /e', excelExe), , , &testPid)
+    if (!testPid || base.pids.Has(testPid))
+        throw Error("無法識別獨立的測試程序，未關閉任何 Excel。")
 
-    Print("========================================`n")
-    Print("開始 Excel 清理與安全保護實機驗證`n")
-    Print("========================================`n")
-
-    excelExe := FindInstalledExcel()
-    if (excelExe == "") {
-        msg := "系統未偵測到 Microsoft Excel 安裝，略過視窗生命週期實機啟動測試。"
-        Print(msg "`n")
-        LogMsg(msg, "WARN")
-        if showDialog
-            MsgBox(msg, "Excel 實機驗證", "Icon!")
-        return true
-    }
-
-    ; 1. 捕捉既有基準 (包含任何已存在的 Excel)
-    Print("步驟 1/5: 捕捉既有 Excel 保護基準...`n")
-    baseline := CaptureExcelBaseline()
-    initialPidCount := baseline.pids.Count
-    initialHwndCount := baseline.hwnds.Count
-    Print(Format("  保護基準包含既有 PID: {1} 個, 視窗: {2} 個`n", initialPidCount, initialHwndCount))
-
-    ; 2. 啟動一個全新的 Excel 實體 (模擬三竹匯出時系統叫起)
-    Print("步驟 2/5: 啟動測試用 Excel 實體...`n")
-    testPid := 0
-    try {
-        Run(Format('"{1}" /e', excelExe), , , &testPid)
-    } catch as err {
-        msg := Format("無法啟動 Excel: {1}", err.Message)
-        Print(msg "`n")
-        LogMsg(msg, "ERROR")
-        return false
-    }
-
-    if (!testPid) {
-        Print("無法取得啟動之 Excel PID，驗證中斷`n")
-        return false
-    }
-    Print(Format("  已啟動測試 Excel (PID: {1})，等待視窗就緒...`n", testPid))
-
-    ; 等待視窗出現 (最多等待 5 秒)
-    testHwnd := 0
-    deadline := A_TickCount + 5000
-    while (A_TickCount < deadline) {
-        newWins := FindNewExportExcelWindows(baseline)
-        for w in newWins {
-            if (w.pid == testPid || testPid == 0) {
-                testHwnd := w.hwnd
+    FileAppend(Format("測試 PID {1}，保護 {2} 個 PID、{3} 個 HWND。`n"
+        , testPid, base.pids.Count, base.hwnds.Count), "*", "UTF-8")
+    ; 略過短暫的啟動畫面，等真正的活頁簿視窗出現。
+    deadline := A_TickCount + 10000
+    ready := false
+    while (A_TickCount < deadline && !ready) {
+        for w in FindNewExportExcelWindows(base, testPid) {
+            if (w.pid != testPid || base.hwnds.Has(w.hwnd))
+                throw Error("差集含非測試視窗，已停止清理。")
+            try ready := WinGetClass(w.hwnd) == "XLMAIN"
+            if ready
                 break
-            }
         }
-        if (testHwnd)
-            break
-        Sleep(200)
+        if !ready
+            Sleep(200)
     }
+    if !ready
+        throw Error("未偵測到測試 Excel 主視窗，請檢查 PID " testPid)
 
-    ; 3. 驗證 FindNewExportExcelWindows 差集辨識與保護隔離
-    Print("步驟 3/5: 驗證差集辨識與既有 PID 保護隔離...`n")
-    detectedWins := FindNewExportExcelWindows(baseline)
-    if (detectedWins.Length == 0) {
-        Print("  警告: 未在頂層視窗捕捉到新 Excel 視窗 (可能僅為背景進程)`n")
-    } else {
-        Print(Format("  成功識別相較基準新增之 Excel 視窗共 {1} 個`n", detectedWins.Length))
-        for item in detectedWins {
-            if baseline.pids.Has(item.pid) {
-                Print(Format("  致命錯誤: 基準中既有 PID {1} 誤被列入新增視窗！`n", item.pid))
-                return false
-            }
-        }
-    }
-
-    newPids := FindNewExportExcelProcesses(baseline)
-    hasTestPid := false
-    for pid in newPids {
+    found := false
+    for pid in FindNewExportExcelProcesses(base) {
+        if base.pids.Has(pid)
+            throw Error("差集誤列受保護的 PID " pid)
         if (pid == testPid)
-            hasTestPid := true
-        if baseline.pids.Has(pid) {
-            Print(Format("  致命錯誤: 基準中既有 PID {1} 誤被列入新增進程！`n", pid))
-            return false
-        }
+            found := true
     }
-    Print(Format("  程序差集檢查通過 (新增 PID 包含測試 PID: {1})`n", hasTestPid ? "是" : "否"))
+    if !found
+        throw Error("新增程序清單中找不到測試 PID " testPid)
 
-    ; 4. 執行 CloseNewExportExcels 清理
-    Print("步驟 4/5: 執行 CloseNewExportExcels 清理...`n")
-    res := CloseNewExportExcels(baseline, 2000)
-    Print(Format("  清理結果: 關閉視窗: {1}, 終止程序: {2}, 失敗數: {3}`n", res.closedWins, res.closedPids, res.failed.Length))
+    result := CloseNewExportExcels(base, 3000, testPid)
+    if (result.failed.Length || !result.closedWins || result.closedPids)
+        throw Error("未能正常關閉測試視窗，請檢查 PID " testPid " 與 logs\app.log。")
 
-    ; 5. 驗證測試 Excel 已完全退場，且基準保護未受破壞
-    Print("步驟 5/5: 驗證測試進程已關閉且既有 Excel 完好...`n")
-    isTestClosed := !ProcessExist(testPid)
-    if (!isTestClosed) {
-        ; 若仍存活，進行安全終止以防殘留
-        try ProcessClose(testPid)
-        Print("  注意: 測試 PID 在清理函式結束後短暫存活，已強制回收`n")
-    } else {
-        Print("  測試 Excel 程序已成功完全退出！`n")
+    ; 視窗消失與程序退出有時間差。逾時視為失敗，避免強制終止導致下次安全模式詢問。
+    deadline := A_TickCount + 5000
+    while (ProcessExist(testPid) && A_TickCount < deadline)
+        Sleep(100)
+    if ProcessExist(testPid)
+        throw Error("測試 PID " testPid " 仍在執行，已保留程序。")
+    again := CloseNewExportExcels(base, 0, testPid)
+    if (again.closedWins || again.closedPids || again.failed.Length)
+        throw Error("重複清理時應無需再操作視窗或程序。")
+
+    for pid in base.pids {
+        if !ProcessExist(pid)
+            throw Error("原有 PID " pid " 已消失，無法確認保護結果。")
     }
-
-    ; 再次確認既有 PID 仍受保護
-    for pid in baseline.pids {
-        if (!ProcessExist(pid)) {
-            Print(Format("  警告: 原基準 PID {1} 不存在 (可能為使用者在測試中自行關閉)`n", pid))
-        }
+    for hwnd in base.hwnds {
+        if !WinExist(hwnd)
+            throw Error("原有 HWND " hwnd " 已消失，無法確認保護結果。")
     }
-
-    report := Format("Excel 清理實機驗證成功！`n`n測試 PID: {1}`n關閉視窗: {2}`n終止程序: {3}`n保護基準保持獨立無受干擾。", testPid, res.closedWins, res.closedPids)
-    Print(report "`n")
-    if showDialog
-        MsgBox(report, "Excel 清理實機驗證", "Iconi")
-    return true
+    return Format("測試 PID {1} 已退出，正常關閉 {2} 個視窗，既有 Excel 仍在執行。", testPid, result.closedWins)
 }
 
-; 若直接以 CLI / 測試工具執行
-if (A_LineFile == A_ScriptFullPath) {
-    headless := false
+; 退出碼 0 成功、1 失敗、3 找不到 Excel 而略過。略過不可當成驗證通過。
+if (A_LineFile == A_ScriptFullPath)
+    ExitApp(RunExcelCleanupLiveVerification())
+
+RunExcelCleanupLiveVerification() {
+    showDialog := true
     for arg in A_Args {
-        if (arg == "/Headless" || arg == "--headless")
-            headless := true
+        if (arg = "/Headless" || arg = "--headless")
+            showDialog := false
     }
-    success := RunExcelCleanupLiveVerification(!headless)
-    ExitApp(success ? 0 : 1)
+    excelExe := FindInstalledExcel()
+    if !excelExe {
+        code := 3
+        msg := "略過實機驗證，找不到 Excel 執行檔。"
+    } else {
+        try {
+            msg := VerifyExcelCleanup(excelExe)
+            code := 0
+        } catch as err {
+            msg := "實機驗證失敗，" err.Message
+            code := 1
+        }
+    }
+    FileAppend(msg "`n", "*", "UTF-8")
+    if showDialog
+        MsgBox(msg, "Excel 清理實機驗證", code ? "Icon!" : "Iconi")
+    return code
 }

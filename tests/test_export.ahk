@@ -3,350 +3,188 @@
 #Include ..\lib\window_control.ahk
 #Include ..\lib\export.ahk
 #Include helpers\assert.ahk
+#Include helpers\workspace.ahk
 
-/**
- * 建立乾淨的暫存測試目錄
- * @param {String} name 子目錄名稱
- * @returns {String} 目錄完整路徑
- */
-NewTmpDir(name) {
-    dir := A_Temp "\mitake_test_" name
-    if DirExist(dir)
-        DirDelete(dir, true)
-    DirCreate(dir)
-    return dir
+; 只驗證設定、導航計畫、批次統計和中止行為。CSV 及 Excel 另有獨立測試集。
+RunExportTests() {
+    FileAppend("Running Export Tests...`n", "*")
+    Assert.Run(Test_RankSettings, Test_RankSettingsFallback, Test_ExportAssets
+        , Test_DropdownNavigationPlan, Test_ExportItemBounds, Test_ExportRunState
+        , Test_PopRankBatch, Test_AfterRankBatch, Test_AfterRankCancel)
 }
 
-/**
- * 建立測試檔案並設定修改時間
- * @param {String} path 檔案路徑
- * @param {String} mtime 修改時間 (YYYYMMDDHH24MISS)，空字串代表現在
- */
-MakeFile(path, mtime := "", content := "a,b`n1,2`n") {
-    FileAppend(content, path, "UTF-8")
-    if (mtime != "")
-        FileSetTime(mtime, path, "M")
-}
-
-Test_GetPopRankTotalItems() {
-    n := GetPopRankTotalItems()
-    expected := Integer(GetCfg("PopularRanking", "TotalItems", "44"))
-    Assert.AssertEquals(expected, n, "GetPopRankTotalItems should read TotalItems from settings.ini")
-    Assert.AssertTrue(IsInteger(n) && n > 0, "GetPopRankTotalItems should return a positive integer")
-}
-
-Test_GetExportOutDir() {
-    expected := GetCfg("PopularRanking", "OutDir", "D:\Program Files\MitakeGU\USER\OUT")
-    Assert.AssertEquals(expected, GetExportOutDir("PopularRanking"), "GetExportOutDir should read OutDir from settings.ini")
-    Assert.AssertTrue(GetExportOutDir("NonExistentSection") != "", "GetExportOutDir should fall back to default path")
-}
-
-Test_GetPopRankDstRoot() {
-    Assert.AssertEquals(GetRootDir() "\熱門排行", GetPopRankDstRoot(), "Destination root should be <project>\熱門排行")
-}
-
-Test_FindNewCsv() {
-    dir := NewTmpDir("find")
-    since := A_Now
-    since := DateAdd(since, -60, "Seconds")
-    since := FormatTime(since, "yyyyMMddHHmmss")
-
-    MakeFile(dir "\20200101_old.csv", "20200101120000")
-    MakeFile(dir "\new.txt")
-    Assert.AssertEquals("", FindNewCsv(dir, since), "FindNewCsv should ignore old CSV and non-CSV files")
-
-    MakeFile(dir "\熱門排行_成交量.csv")
-    Assert.AssertEquals(dir "\熱門排行_成交量.csv", FindNewCsv(dir, since), "FindNewCsv should return CSV newer than sinceTime")
-
-    future := FormatTime(DateAdd(A_Now, 1, "Days"), "yyyyMMddHHmmss")
-    Assert.AssertEquals("", FindNewCsv(dir, future), "FindNewCsv should return empty when no CSV is newer")
-
-    Assert.AssertEquals("", FindNewCsv(dir "\nope", since), "FindNewCsv should return empty for missing directory")
-    DirDelete(dir, true)
-}
-
-Test_FindNewCsv_Newest() {
-    dir := NewTmpDir("newest")
-    since := FormatTime(DateAdd(A_Now, -10, "Minutes"), "yyyyMMddHHmmss")
-    t1 := FormatTime(DateAdd(A_Now, -5, "Minutes"), "yyyyMMddHHmmss")
-    t2 := FormatTime(DateAdd(A_Now, -1, "Minutes"), "yyyyMMddHHmmss")
-    MakeFile(dir "\a.csv", t1)
-    MakeFile(dir "\b.csv", t2)
-    Assert.AssertEquals(dir "\b.csv", FindNewCsv(dir, since), "FindNewCsv should return the most recently modified CSV")
-    DirDelete(dir, true)
-}
-
-Test_FindNewCsv_SameSecondTieBreak() {
-    dir := NewTmpDir("same_second")
-    t := FormatTime(A_Now, "yyyyMMddHHmmss")
-    MakeFile(dir "\a_old.csv", t, "old")
-    Sleep(1100)
-    MakeFile(dir "\z_new.csv", t, "new")
-    Assert.AssertEquals(dir "\z_new.csv", FindNewCsv(dir, t), "Same-second CSV tie should prefer the later-created file")
-    DirDelete(dir, true)
-}
-
-Test_WaitNewCsv_Timeout() {
-    dir := NewTmpDir("wait")
-    future := FormatTime(DateAdd(A_Now, 1, "Days"), "yyyyMMddHHmmss")
-    t0 := A_TickCount
-    Assert.AssertEquals("", WaitNewCsv(dir, future, 300, 50), "WaitNewCsv should return empty on timeout")
-    Assert.AssertTrue(A_TickCount - t0 < 2000, "WaitNewCsv should respect timeout")
-
-    since := FormatTime(DateAdd(A_Now, -60, "Seconds"), "yyyyMMddHHmmss")
-    MakeFile(dir "\x.csv")
-    Assert.AssertEquals(dir "\x.csv", WaitNewCsv(dir, since, 1000, 50), "WaitNewCsv should return existing new CSV")
-    DirDelete(dir, true)
-}
-
-Test_CsvSnapshotDetectsSameSecondOverwrite() {
-    dir := NewTmpDir("snapshot_overwrite")
-    path := dir "\same.csv"
-    t := FormatTime(A_Now, "yyyyMMddHHmmss")
-    MakeFile(path, t, "old")
-    baseline := CaptureCsvState(dir)
-
-    f := FileOpen(path, "w", "UTF-8")
-    f.Write("new")
-    f.Close()
-    FileSetTime(t, path, "M")
-
-    Assert.AssertEquals(path, FindNewCsv(dir, baseline), "Snapshot should detect same-name, same-size, same-second content replacement")
-    Assert.AssertEquals(path, WaitNewCsv(dir, baseline, 1000, 50), "WaitNewCsv should return a stable changed file")
-    DirDelete(dir, true)
-}
-
-Test_CsvStagingAvoidsExistingNameConflict() {
-    outDir := NewTmpDir("stage_out")
-    backupRoot := NewTmpDir("stage_backup")
-    MakeFile(outDir "\same.csv", A_Now, "old-same")
-    MakeFile(outDir "\unrelated.csv", A_Now, "keep-me")
-
-    state := StageExistingCsvs(outDir, "熱門排行", backupRoot)
-    Assert.AssertTrue(state.names.Length == 2, "Staging should move every existing top-level CSV")
-    Assert.AssertTrue(!FileExist(outDir "\same.csv"), "Existing conflicting CSV should leave OUT before export")
-    Assert.AssertTrue(FileExist(state.stageDir "\same.csv"), "Existing CSV should remain recoverable in backup")
-
-    MakeFile(outDir "\same.csv", A_Now, "new-same")
-    conflicts := FinalizeCsvStage(state)
-    Assert.AssertEquals(1, conflicts, "Replaced filename should remain preserved as one backup conflict")
-    Assert.AssertEquals("new-same", FileRead(outDir "\same.csv", "UTF-8"), "Newly exported CSV must remain in OUT")
-    Assert.AssertEquals("keep-me", FileRead(outDir "\unrelated.csv", "UTF-8"), "Unrelated staged CSV should be restored")
-    Assert.AssertTrue(FileExist(state.stageDir "\same.csv"), "Superseded original CSV should remain recoverable")
-
-    DirDelete(outDir, true)
-    DirDelete(backupRoot, true)
-}
-
-Test_ExportRunState() {
-    Assert.AssertTrue(BeginExportRun("測試匯出", false), "First export run should acquire the session lock")
-    try {
-        Assert.AssertTrue(IsExportRunActive(), "Export session should report active")
-        Assert.AssertTrue(!BeginExportRun("重疊匯出", false), "Overlapping export run should be rejected")
-        Assert.AssertTrue(RequestExportCancel(), "Active export run should accept cancellation")
-        Assert.AssertTrue(IsExportCancelled(), "Cancellation flag should be visible to loops")
-    } finally {
-        EndExportRun()
+Test_RankSettings() {
+    ; 依兩份匯出規格核對隨專案提供的設定，避免直接以待測函式計算期望值。
+    Assert.AssertEquals(44, GetPopRankTotalItems(), "熱門排行總數")
+    expected := [10, 10, 4, 8, 4]
+    Assert.AssertEquals(expected.Length, GetAfterRankTotalItemsL(), "左側分類數")
+    for left, total in expected
+        Assert.AssertEquals(total, GetAfterRankTotalItemsR(left), "盤後分類 " left " 子項目數")
+    Assert.AssertEquals(GetRootDir() "\熱門排行", GetPopRankDstRoot(), "熱門排行目的地")
+    Assert.AssertEquals(GetRootDir() "\盤後排行", GetAfterRankDstRoot(), "盤後排行目的地")
+    for section in ["PopularRanking", "AfterMarketRanking"] {
+        expectedDir := IniRead(AppPaths.IniFile, section, "OutDir")
+        Assert.AssertEquals(RTrim(expectedDir, "\"), GetExportOutDir(section), section " 匯出目錄")
     }
-    Assert.AssertTrue(!IsExportRunActive(), "Export session lock should be released")
 }
 
-Test_ExportItemBounds() {
-    Assert.AssertTrue(!ExportPopRankItem(0), "Popular rank item 0 should be rejected")
-    Assert.AssertTrue(!ExportPopRankItem(GetPopRankTotalItems() + 1), "Popular rank item above configured total should be rejected")
-    Assert.AssertTrue(!ExportAfterRankItemL(GetAfterRankTotalItemsL() + 1), "After-rank left item above configured total should be rejected")
-    Assert.AssertTrue(!ExportAfterRankItemR(11, 1), "After-rank right item above category total should be rejected")
-    Assert.AssertTrue(!ExportAfterRankItemR(1, GetAfterRankTotalItemsL() + 1), "After-rank right export should reject an invalid category")
+Test_RankSettingsFallback() {
+    ; 人工設定與出廠值刻意不同，避免讀錯區段或直接回傳預設值也通過。
+    ; 暫時切換檔案，勿讓異常設定影響其餘案例。
+    original := AppPaths.IniFile
+    try {
+        AppPaths.IniFile := NewTmpDir("counts") "\custom.ini"
+        FileAppend("[PopularRanking]`nTotalItems=7`nOutDir=C:\熱門\`n"
+            . "[AfterMarketRanking]`nTotalItemsL=2`nTotalItemsR1=6`nTotalItemsR2=0`n"
+            . "TotalItemsR3=bad`nOutDir=C:\盤後\`n", AppPaths.IniFile, "UTF-16")
+        Assert.AssertEquals(7, GetPopRankTotalItems(), "自訂熱門總數")
+        Assert.AssertEquals(2, GetAfterRankTotalItemsL(), "自訂盤後分類數")
+        Assert.AssertEquals(6, GetAfterRankTotalItemsR(1), "自訂右側項目數")
+        Assert.AssertEquals(10, GetAfterRankTotalItemsR(2), "項目數為零時採分類預設")
+        Assert.AssertEquals(4, GetAfterRankTotalItemsR(3), "非數字時採分類預設")
+        Assert.AssertEquals("C:\熱門", GetExportOutDir("PopularRanking"), "熱門 OUT 移除尾端斜線")
+        Assert.AssertEquals("C:\盤後", GetExportOutDir("AfterMarketRanking"), "盤後 OUT 移除尾端斜線")
+        Assert.AssertEquals("D:\Program Files\MitakeGU\USER\OUT", GetExportOutDir("missing"), "預設 OUT")
+        IniWrite("-1", AppPaths.IniFile, "PopularRanking", "TotalItems")
+        IniWrite("2.5", AppPaths.IniFile, "AfterMarketRanking", "TotalItemsL")
+        Assert.AssertEquals(44, GetPopRankTotalItems(), "熱門總數為負")
+        Assert.AssertEquals(5, GetAfterRankTotalItemsL(), "分類數為小數")
+    } finally {
+        AppPaths.IniFile := original
+    }
+}
+
+Test_ExportAssets() {
+    for row in [[PopRankAssets(), ["熱門下拉.png", "資料匯出.png"]]
+        , [AfterRankAssets(), ["盤後下拉L.png", "盤後下拉R.png", "資料匯出.png"]]] {
+        actual := row[1], expected := row[2]
+        Assert.AssertEquals(expected.Length, actual.Length, expected[1] " 必要圖檔數")
+        for index, name in expected
+            Assert.AssertEquals(name, actual[index], "必要圖檔 " name)
+        for res in ["1920x1080", "2560x1440"]
+            Assert.AssertTrue(HasResAssets(actual, res), res " " expected[1] " 圖檔必須齊全")
+        Assert.AssertTrue(!HasResAssets(actual, "3840x2160"), expected[1] " 不跨解析度取圖")
+    }
+    Assert.AssertTrue(!HasResAssets(["熱門下拉.png", "不存在.png"], "1920x1080"), "任一圖檔缺失均須中止")
 }
 
 Test_DropdownNavigationPlan() {
-    first := BuildDropdownNavPlan(1)
-    Assert.AssertEquals(6, first.Length, "First item plan should contain five PageUp pulses and Enter")
-    Assert.AssertEquals("PgUp", first[1], "Popular-rank navigation should start with PageUp")
-    Assert.AssertEquals("Enter", first[first.Length], "Navigation should finish with Enter")
-
-    third := BuildDropdownNavPlan(3)
-    downCount := 0
-    for keyName in third {
-        if (keyName == "Down")
-            downCount++
-    }
-    Assert.AssertEquals(2, downCount, "Third item plan must emit two distinct Down pulses")
-
-    after := BuildDropdownNavPlan(2, true)
-    Assert.AssertEquals("Home", after[1], "After-rank navigation should retain Home as an additional safeguard")
-}
-
-Test_CopyToDateDir() {
-    srcDir := NewTmpDir("src")
-    dstRoot := NewTmpDir("dst")
-    src := srcDir "\熱門排行_成交量.csv"
-    MakeFile(src, "", "v1")
-
-    dst := CopyToDateDir(src, dstRoot, "20261007")
-    Assert.AssertEquals(dstRoot "\20261007\熱門排行_成交量.csv", dst, "CopyToDateDir should return destination path")
-    Assert.AssertTrue(FileExist(dst), "CopyToDateDir should create date folder and copy file")
-    Assert.AssertTrue(FileExist(src), "CopyToDateDir should keep the source file")
-
-    FileDelete(src)
-    MakeFile(src, "", "v2")
-    CopyToDateDir(src, dstRoot, "20261007")
-    Assert.AssertEquals("v2", FileRead(dst, "UTF-8"), "CopyToDateDir should overwrite same-name file")
-
-    Assert.AssertEquals("", CopyToDateDir(srcDir "\missing.csv", dstRoot, "20261007"), "CopyToDateDir should return empty for missing source")
-    DirDelete(srcDir, true)
-    DirDelete(dstRoot, true)
-}
-
-Test_HasResAssets() {
-    names := ["熱門下拉.png", "資料匯出.png"]
-    Assert.AssertTrue(HasResAssets(names, "1920x1080"), "1920x1080 export assets should exist")
-    Assert.AssertTrue(HasResAssets(names, "2560x1440"), "2560x1440 export assets should exist")
-    Assert.AssertTrue(!HasResAssets(names, "3840x2160"), "3840x2160 export assets should be reported missing")
-    Assert.AssertTrue(!HasResAssets(["不存在.png"], "1920x1080"), "Missing asset should be reported")
-}
-
-Test_ExportBtnCoords() {
-    c := GetResCoords("ExportButton", 0, 0, "1920x1080")
-    Assert.AssertEquals(1777, c.x, "ExportButton 1920x1080 ClickX should be 1777")
-    Assert.AssertEquals(50, c.y, "ExportButton 1920x1080 ClickY should be 50")
-    c2 := GetResCoords("ExportButton", 0, 0, "2560x1440")
-    Assert.AssertTrue(c2.x == 0 && c2.y == 0, "ExportButton 2560x1440 should be unconfigured (0,0) to avoid blind clicks")
-}
-
-Test_GetAfterRankTotalItems() {
-    l := GetAfterRankTotalItemsL()
-    Assert.AssertEquals(5, l, "GetAfterRankTotalItemsL should read TotalItemsL (5) from settings.ini")
-
-    expectedR := [10, 10, 4, 8, 4]
-    Loop expectedR.Length {
-        r := GetAfterRankTotalItemsR(A_Index)
-        Assert.AssertEquals(expectedR[A_Index], r, Format("GetAfterRankTotalItemsR({1}) should return {2}", A_Index, expectedR[A_Index]))
+    ; 曾出現第 3 項起停在第 2 項。核對完整順序，不能只數 Down 或檢查頭尾。
+    for row in [[1, false], [3, false], [44, false], [1, true], [10, true]] {
+        n := row[1], after := row[2]
+        expected := (after ? "Home " : "") "PgUp PgUp PgUp PgUp PgUp "
+        Loop n - 1
+            expected .= "Down "
+        actual := ""
+        for key in BuildDropdownNavPlan(n, after)
+            actual .= key " "
+        Assert.AssertEquals(expected "Enter", RTrim(actual), (after ? "盤後" : "熱門") " #" n)
     }
 }
 
-Test_GetAfterRankDstRoot() {
-    Assert.AssertEquals(GetRootDir() "\盤後排行", GetAfterRankDstRoot(), "Destination root should be <project>\盤後排行")
+Test_ExportItemBounds() {
+    ; 只送無效序號，合法序號會操作真實桌面。上界應跟著各分類設定變動。
+    for n in [0, -1, 1.5, "abc", GetPopRankTotalItems() + 1]
+        Assert.AssertTrue(!ExportPopRankItem(n), "拒絕熱門序號 " n)
+    for n in [0, -1, 1.5, "abc", GetAfterRankTotalItemsL() + 1]
+        Assert.AssertTrue(!ExportAfterRankItemL(n), "拒絕盤後分類 " n)
+    for n in [-1, 1.5, "abc", GetAfterRankTotalItemsL() + 1]
+        Assert.AssertTrue(!ExportAfterRankItemR(1, n), "右側匯出拒絕分類 " n)
+    for n in [0, -1, 1.5, "abc", 11]
+        Assert.AssertTrue(!ExportAfterRankItemR(n), "未指定分類時拒絕右側項目 " n)
+    Loop GetAfterRankTotalItemsL() {
+        left := A_Index
+        Assert.AssertTrue(!ExportAfterRankItemR(GetAfterRankTotalItemsR(left) + 1, left), "超出 L" left " 上限")
+    }
 }
 
-Test_AfterRankAssets() {
-    assets := AfterRankAssets()
-    Assert.AssertEquals(3, assets.Length, "AfterRankAssets should have 3 items")
-    Assert.AssertEquals("盤後下拉L.png", assets[1], "First asset should be 盤後下拉L.png")
-    Assert.AssertEquals("盤後下拉R.png", assets[2], "Second asset should be 盤後下拉R.png")
-    Assert.AssertEquals("資料匯出.png", assets[3], "Third asset should be 資料匯出.png")
-    Assert.AssertTrue(HasResAssets(assets, "1920x1080"), "1920x1080 should have all AfterRankAssets")
-    Assert.AssertTrue(HasResAssets(assets, "2560x1440"), "2560x1440 should have all AfterRankAssets")
-    Assert.AssertTrue(!HasResAssets(assets, "3840x2160"), "3840x2160 should report missing AfterRankAssets")
-}
-
-Test_CaptureExcelBaseline() {
-    baseline := CaptureExcelBaseline()
-    Assert.AssertTrue(IsObject(baseline), "CaptureExcelBaseline should return an object")
-    Assert.AssertTrue(baseline.HasProp("pids") && Type(baseline.pids) == "Map", "Baseline should contain pids Map")
-    Assert.AssertTrue(baseline.HasProp("hwnds") && Type(baseline.hwnds) == "Map", "Baseline should contain hwnds Map")
-}
-
-Test_FilterNewExportExcelWindows_Protection() {
-    base := { pids: Map(1001, true, 1002, true), hwnds: Map(0x1111, true) }
-    w1 := { hwnd: 0x1111, pid: 9999, title: "保護1-已知HWND" }
-    w2 := { hwnd: 0x2222, pid: 1001, title: "保護2-已知PID" }
-    w3 := { hwnd: 0x3333, pid: 2001, title: "新增1-全新" }
-    w4 := { hwnd: 0x4444, pid: 2002, title: "新增2-全新" }
-
-    res := FilterNewExportExcelWindows([w1, w2, w3, w4], base)
-    Assert.AssertEquals(2, res.Length, "FilterNewExportExcelWindows should only retain new windows")
-    Assert.AssertEquals(0x3333, res[1].hwnd, "First retained window should be w3")
-    Assert.AssertEquals(0x4444, res[2].hwnd, "Second retained window should be w4")
-
-    ; 測試空或無效 baseline 安全性
-    Assert.AssertEquals(0, FilterNewExportExcelWindows([w3], "").Length, "Invalid baseline should return empty array")
-}
-
-Test_FilterNewExportExcelProcesses_Protection() {
-    base := { pids: Map(1001, true, 1002, true), hwnds: Map() }
-    res := FilterNewExportExcelProcesses([1001, 1002, 3001, 3002], base)
-    Assert.AssertEquals(2, res.Length, "FilterNewExportExcelProcesses should filter out protected baseline PIDs")
-    Assert.AssertEquals(3001, res[1], "First retained PID should be 3001")
-    Assert.AssertEquals(3002, res[2], "Second retained PID should be 3002")
-    Assert.AssertEquals(0, FilterNewExportExcelProcesses([3001], "").Length, "Invalid baseline should return empty array")
-}
-
-Test_CloseNewExportExcels_Idempotence() {
-    base := CaptureExcelBaseline()
-    res1 := CloseNewExportExcels(base, 50)
-    Assert.AssertEquals(0, res1.closedWins, "Idempotent call 1 should close 0 windows when no new Excel")
-    Assert.AssertEquals(0, res1.closedPids, "Idempotent call 1 should close 0 pids when no new Excel")
-
-    res2 := CloseNewExportExcels(base, 50)
-    Assert.AssertEquals(0, res2.closedWins, "Idempotent call 2 should close 0 windows")
-    Assert.AssertEquals(0, res2.closedPids, "Idempotent call 2 should close 0 pids")
-
-    resInvalid := CloseNewExportExcels("", 50)
-    Assert.AssertEquals(0, resInvalid.closedWins, "Invalid baseline should safely close 0 windows")
-}
-
-Test_IsExcelSafeModePrompt() {
-    Assert.AssertTrue(IsExcelSafeModePrompt("#32770", "Excel 上次無法啟動。安全模式可協助您疑難排解問題。"), "Chinese Excel recovery dialog should be recognized")
-    Assert.AssertTrue(IsExcelSafeModePrompt("#32770", "Excel couldn't start last time. Do you want to start in safe mode?"), "English Excel recovery dialog should be recognized")
-    Assert.AssertTrue(!IsExcelSafeModePrompt("XLMAIN", "安全模式"), "Workbook window must not be treated as recovery dialog")
-    Assert.AssertTrue(!IsExcelSafeModePrompt("#32770", "安全模式"), "Unrelated safe mode dialog must not be dismissed")
-}
-
-Test_WaitNewCsv_WhenExcelHasReadHandle() {
-    dir := NewTmpDir("csv_read_shared")
-    csv := dir "\shared.csv"
-    MakeFile(csv)
-    handle := DllCall("CreateFileW", "Str", csv, "UInt", 0x80000000, "UInt", 0x1
-        , "Ptr", 0, "UInt", 3, "UInt", 0x80, "Ptr", 0, "Ptr")
-    Assert.AssertTrue(handle != -1, "Read-sharing handle should open")
+Test_ExportRunState() {
+    ; BeginExportRun 會啟動可操作 Excel 的計時器。直到 EndExportRun 停掉它前，
+    ; 用 Critical 禁止計時器插入，測試中只讀取基準，絕不關閉真實視窗。
+    previous := Critical()
     try {
-        Assert.AssertEquals(csv, WaitNewCsv(dir, Map(), 500, 50), "Completed CSV should be readable even when Excel has it open")
-    } finally {
-        if (handle != -1)
-            DllCall("CloseHandle", "Ptr", handle)
-        DirDelete(dir, true)
-    }
-}
-
-Test_ExportRunState_ExcelBaseline() {
-    Assert.AssertTrue(BeginExportRun("測試基準生命週期", false), "BeginExportRun should succeed")
-    try {
-        Assert.AssertTrue(IsObject(ExportRunState.ExcelBaseline), "ExportRunState should hold ExcelBaseline object")
-        Assert.AssertTrue(ExportRunState.ExcelBaseline.HasProp("pids"), "ExcelBaseline should have pids")
-        Assert.AssertTrue(ExportRunState.ExcelBaseline.HasProp("hwnds"), "ExcelBaseline should have hwnds")
+        Assert.AssertTrue(!RequestExportCancel(), "閒置時拒絕取消")
+        Assert.AssertTrue(BeginExportRun("測試匯出", false), "第一個批次應取得鎖")
+        Assert.AssertTrue(IsExportRunActive(), "批次執行中")
+        base := ExportRunState.ExcelBaseline
+        Assert.AssertTrue(Type(base.pids) == "Map" && Type(base.hwnds) == "Map", "啟動時擷取 Excel 基準")
+        Assert.AssertTrue(RequestExportCancel() && IsExportCancelled(), "接受取消請求")
+        Assert.AssertTrue(!BeginExportRun("重疊匯出", false), "拒絕重入")
+        Assert.AssertEquals("測試匯出", ExportRunState.Kind, "重入不得改寫批次名稱")
+        Assert.AssertTrue(base == ExportRunState.ExcelBaseline && IsExportCancelled(), "重入保留基準與取消請求")
     } finally {
         EndExportRun()
+        Critical(previous)
     }
-    Assert.AssertTrue(ExportRunState.ExcelBaseline == "", "ExcelBaseline should be cleared after EndExportRun")
+    Assert.AssertTrue(!IsExportRunActive() && !IsExportCancelled(), "結束時釋放鎖並清除取消狀態")
+    Assert.AssertEquals("", ExportRunState.Kind, "清除批次名稱")
+    Assert.AssertEquals("", ExportRunState.ExcelBaseline, "清除 Excel 基準")
 }
 
-RunExportTests() {
-    FileAppend("Running Export Tests...`n", "*")
-    Test_GetPopRankTotalItems()
-    Test_GetExportOutDir()
-    Test_GetPopRankDstRoot()
-    Test_FindNewCsv()
-    Test_FindNewCsv_Newest()
-    Test_FindNewCsv_SameSecondTieBreak()
-    Test_WaitNewCsv_Timeout()
-    Test_CsvSnapshotDetectsSameSecondOverwrite()
-    Test_CsvStagingAvoidsExistingNameConflict()
-    Test_ExportRunState()
-    Test_ExportItemBounds()
-    Test_DropdownNavigationPlan()
-    Test_CopyToDateDir()
-    Test_HasResAssets()
-    Test_ExportBtnCoords()
-    Test_GetAfterRankTotalItems()
-    Test_GetAfterRankDstRoot()
-    Test_AfterRankAssets()
-    Test_CaptureExcelBaseline()
-    Test_FilterNewExportExcelWindows_Protection()
-    Test_FilterNewExportExcelProcesses_Protection()
-    Test_CloseNewExportExcels_Idempotence()
-    Test_IsExcelSafeModePrompt()
-    Test_WaitNewCsv_WhenExcelHasReadHandle()
-    Test_ExportRunState_ExcelBaseline()
+; 以替身取代實機點擊，直接驗證正式迴圈的執行順序、共用日期及成功／失敗清單。
+Test_PopRankBatch() {
+    calls := ""
+    ExportItem(n, dateStr) {
+        calls .= n "@" dateStr " "
+        if (n == 3)
+            ExportRunState.CancelRequested := true
+        return n != 2
+    }
+    result := {total: 4, ok: [], failed: [], aborted: false}
+    try {
+        RunPopRankItems(result, "20261007", ExportItem)
+        Assert.AssertEquals("1@20261007 2@20261007 3@20261007 ", calls, "失敗後繼續，中止後不再執行第 4 項")
+        Assert.AssertTrue(result.aborted, "執行中取消必須標記中止")
+        Assert.AssertTrue(result.ok.Length == 1 && result.ok[1] == 1, "中止中的項目不計成功")
+        Assert.AssertTrue(result.failed.Length == 1 && result.failed[1] == 2, "記錄第 2 項失敗")
+    } finally {
+        ExportRunState.CancelRequested := false
+    }
 }
 
+Test_AfterRankBatch() {
+    ; 第 3 類選取失敗，必須跳過 4 個右側操作，保留全部失敗標籤，再繼續第 4 類。
+    leftCalls := "", rightCalls := 0
+    SelectLeft(left) {
+        leftCalls .= left
+        return left != 3
+    }
+    ExportRight(right, left, dateStr) {
+        rightCalls++
+        if (left == 3 || dateStr != "20261007")
+            throw Error("不應執行的分類或日期 " left "/" dateStr)
+        return !(left == 4 && right == 2)
+    }
+    result := {total: 36, ok: [], failed: [], aborted: false}
+    RunAfterRankItems(result, 5, "20261007", SelectLeft, ExportRight)
+    Assert.AssertEquals("12345", leftCalls, "走訪全部左側分類")
+    Assert.AssertEquals(32, rightCalls, "只處理成功選取的分類")
+    Assert.AssertTrue(!result.aborted && result.ok.Length == 31, "單項失敗不應中止批次")
+    failures := ""
+    for tag in result.failed
+        failures .= tag " "
+    Assert.AssertEquals("L3-R1 L3-R2 L3-R3 L3-R4 L4-R2 ", failures, "分類與單項失敗標籤")
+    Assert.AssertEquals("L5-R4", result.ok[-1], "最後一個分類仍應完成")
+}
+
+Test_AfterRankCancel() {
+    ; 取消可能發生在左側選取或右側匯出途中，當下項目都不算失敗。
+    Cancel(*) {
+        ExportRunState.CancelRequested := true
+        return false
+    }
+    Unexpected(*) {
+        throw Error("左側取消後不應進入右側")
+    }
+    for step in ["左", "右"] {
+        result := {total: 36, ok: [], failed: [], aborted: false}
+        try {
+            RunAfterRankItems(result, 5, "20261007", step == "左" ? Cancel : (*) => true
+                , step == "右" ? Cancel : Unexpected)
+            Assert.AssertTrue(result.aborted, step "側取消應中止")
+            Assert.AssertTrue(!result.ok.Length && !result.failed.Length, step "側取消不應列入統計")
+        } finally {
+            ExportRunState.CancelRequested := false
+        }
+    }
+}

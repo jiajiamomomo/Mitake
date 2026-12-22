@@ -74,8 +74,8 @@ hkDefs := [
     {cfg: "AfterRankExportHotkey",    def: "",    desc: "匯出盤後排行", hnd: (*) => ExportAfterRankAll()}
 ]
 
-for item in hkDefs {
-    RegisterHk(item.cfg, item.def, item.desc, item.hnd)
+for hkDef in hkDefs {
+    RegisterHk(hkDef.cfg, hkDef.def, hkDef.desc, hkDef.hnd)
 }
 
 mainRes := GetRes()

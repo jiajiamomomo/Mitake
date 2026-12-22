@@ -76,6 +76,12 @@ GetRootDir() {
     return rootDir
 }
 
+; 集中會被改寫的檔案位置，讓無頭測試可將自動轉碼與日誌輪替隔離在暫存區。
+class AppPaths {
+    static IniFile := GetRootDir() "\config\settings.ini"
+    static LogDir := GetRootDir() "\logs"
+}
+
 /**
  * 取得設定檔內容
  * @param {String} section 區段名稱
@@ -84,10 +90,7 @@ GetRootDir() {
  * @returns {String} 設定值
  */
 GetCfg(section, key, defVal := "") {
-    static iniPath := ""
-    if (iniPath == "") {
-        iniPath := GetRootDir() "\config\settings.ini"
-    }
+    iniPath := AppPaths.IniFile
     if !FileExist(iniPath) {
         return defVal
     }
@@ -147,12 +150,8 @@ WriteRotatingLog(logFile, logLine, maxBytes := 1048576, archiveCount := 3) {
  * @param {String} level 日誌等級 (INFO, WARN, ERROR)
  */
 LogMsg(msg, level := "INFO") {
-    static logDir := ""
-    static logFile := ""
-    if (logDir == "") {
-        logDir := GetRootDir() "\logs"
-        logFile := logDir "\app.log"
-    }
+    logDir := AppPaths.LogDir
+    logFile := logDir "\app.log"
     
     if !DirExist(logDir) {
         DirCreate(logDir)

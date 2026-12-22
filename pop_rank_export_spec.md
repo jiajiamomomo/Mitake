@@ -113,7 +113,7 @@ PopRankExportHotkey =
 3. **實機手動測試工具**：執行 [tests/test_pop_rank_export.ahk](tests/test_pop_rank_export.ahk)。
    - 不帶參數時由 `InputBox` 輸入序號（預設 1）。
    - 傳入 `1..TotalItems` 匯出單項；傳入 `0` 或 `all` 執行完整批次。
-   - 按 `Esc` 會以退出碼 2 立即結束測試腳本；熱鍵使用 `$` 鍵盤 hook，避免內部 `Send("{Esc}")` 誤觸。
+   - 手動工具使用 `$Esc` 避免內部送鍵誤觸。全批時要求安全中止，待 OUT 還原及清理完成後以退出碼 2 結束。單項時立即結束。
    - 單項模式直接呼叫 `ExportPopRankItem`，不執行批次的 OUT 暫存與 Excel 基準保護流程。
 
 ---
@@ -121,7 +121,7 @@ PopRankExportHotkey =
 ## 七、 測試與驗證體系
 
 1. **無頭自動化單元測試**：[tests/test_export.ahk](tests/test_export.ahk)
-   - 透過暫存目錄驗證 `FindNewCsv`、`WaitNewCsv`、`CopyToDateDir`、CSV 快照及暫存／復原。
+   - [tests/test_csv.ahk](tests/test_csv.ahk) 透過暫存目錄驗證 `FindNewCsv`、`WaitNewCsv`、`CopyToDateDir`、CSV 快照及暫存／復原。
    - 驗證 `GetPopRankTotalItems` 設定值、`HasResAssets` 與下拉導航計畫等邏輯。
    - 整合於 [tests/run_tests.ahk](tests/run_tests.ahk) 全域測試套件。
 2. **實機診斷與校正工具**：
